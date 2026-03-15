@@ -1,0 +1,7 @@
+.claude/
+__pycache__/
+*.pyc
+*.db
+.env
+chrome_debug_profile/
+worker_result_*.json
