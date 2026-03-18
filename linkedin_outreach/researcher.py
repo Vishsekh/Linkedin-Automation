@@ -138,8 +138,7 @@ def find_people(queries: list[str], num_targets: int) -> list[dict]:
     seen_urls = set()
     people = []
 
-    # Request more than needed to account for already-connected people being skipped
-    fetch_target = num_targets * 3
+    fetch_target = num_targets
 
     for query in queries:
         if len(people) >= fetch_target:

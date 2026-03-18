@@ -32,7 +32,6 @@ from webdriver_manager.chrome import ChromeDriverManager
 
 from config import DELAY_MIN, DELAY_MAX
 
-CHROME_EXE = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 DEBUG_PORT = 9333
 CHROME_PROFILE_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "chrome_debug_profile"
@@ -44,14 +43,22 @@ CHROME_PROFILE_DIR = os.path.join(
 # ---------------------------------------------------------------------------
 
 def _find_chrome() -> str:
-    for path in [
-        CHROME_EXE,
+    candidates = [
+        # macOS
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        os.path.expanduser("~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        # Windows
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
-    ]:
+        # Linux
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+    ]
+    for path in candidates:
         if os.path.exists(path):
             return path
-    raise FileNotFoundError("Chrome not found. Update CHROME_EXE in linkedin_bot.py")
+    raise FileNotFoundError("Chrome not found. Install Google Chrome or check its path.")
 
 
 def _is_chrome_debug_running():
@@ -102,7 +109,10 @@ def _connect_to_chrome():
     opts = Options()
     opts.add_experimental_option("debuggerAddress", f"127.0.0.1:{DEBUG_PORT}")
     service = Service(ChromeDriverManager().install())
-    return webdriver.Chrome(service=service, options=opts)
+    driver = webdriver.Chrome(service=service, options=opts)
+    driver.set_page_load_timeout(30)   # never hang on a slow page load
+    driver.implicitly_wait(0)          # explicit waits only — no accidental hidden delays
+    return driver
 
 
 # ---------------------------------------------------------------------------
@@ -487,11 +497,14 @@ class LinkedInBot:
 
         raise RuntimeError("Login timed out after 5 minutes.")
 
-    def search_linkedin(self, keywords: str, num_targets: int) -> list:
+    def search_linkedin(self, keywords: str, num_targets: int, title_filter: str = "") -> list:
         """
         Search LinkedIn People directly and return ONLY unconnected profiles.
         Uses network filter for 2nd and 3rd+ degree connections.
-        This guarantees new leads every time.
+
+        title_filter: when provided, added as titleFreeText — LinkedIn restricts results
+        to people whose CURRENT JOB TITLE contains this string, which is far more
+        precise than a keyword search that matches bio/skills/company too.
         """
         import urllib.parse
         encoded = urllib.parse.quote(keywords)
@@ -502,7 +515,11 @@ class LinkedInBot:
             f"&network=%5B%22S%22%2C%22O%22%5D"
             f"&origin=FACETED_SEARCH"
         )
-        print(f"[*] Searching LinkedIn: {keywords}", flush=True)
+        if title_filter:
+            search_url += f"&titleFreeText={urllib.parse.quote(title_filter)}"
+
+        label = f"{title_filter} | location: {keywords}" if title_filter else keywords
+        print(f"[*] Searching LinkedIn: {label}", flush=True)
         self.driver.get(search_url)
         _human_delay(3.0, 5.0)
 
@@ -641,7 +658,11 @@ class LinkedInBot:
                     return "error"
 
             print(f"[*] Visiting {name}: {url}", flush=True)
-            self.driver.get(url)
+            try:
+                self.driver.get(url)
+            except TimeoutException:
+                print(f"    [!] Profile page timed out for {name}. Skipping.", flush=True)
+                return "skipped"
             _human_delay(3.0, 5.0)
 
             _close_modal_if_present(self.driver)
@@ -695,7 +716,11 @@ class LinkedInBot:
             vanity = vanity_match.group(1)
             invite_url = f"https://www.linkedin.com/preload/custom-invite/?vanityName={vanity}"
             print(f"    [>] Navigating to invite page for {name}...", flush=True)
-            self.driver.get(invite_url)
+            try:
+                self.driver.get(invite_url)
+            except TimeoutException:
+                print(f"    [!] Invite page timed out for {name}. Skipping.", flush=True)
+                return "skipped"
             _human_delay(2.5, 4.0)
 
             # Check if invite page loaded (should show "Add a note" dialog)

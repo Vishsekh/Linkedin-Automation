@@ -10,6 +10,24 @@ def _conn():
     return con
 
 
+def _migrate_db(con):
+    """Add new columns to existing DB without losing data."""
+    migrations = [
+        "ALTER TABLE campaigns ADD COLUMN total_found INTEGER DEFAULT 0",
+        "ALTER TABLE campaigns ADD COLUMN sent_count INTEGER DEFAULT 0",
+        "ALTER TABLE campaigns ADD COLUMN skipped_count INTEGER DEFAULT 0",
+        "ALTER TABLE campaigns ADD COLUMN error_count INTEGER DEFAULT 0",
+        "ALTER TABLE campaigns ADD COLUMN paused INTEGER DEFAULT 0",
+        "ALTER TABLE campaigns ADD COLUMN stop_requested INTEGER DEFAULT 0",
+    ]
+    for sql in migrations:
+        try:
+            con.execute(sql)
+        except Exception:
+            pass  # column already exists
+    con.commit()
+
+
 def init_db():
     con = _conn()
     cur = con.cursor()
@@ -18,7 +36,12 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             user_request TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'running'
+            status TEXT NOT NULL DEFAULT 'running',
+            total_found INTEGER DEFAULT 0,
+            sent_count INTEGER DEFAULT 0,
+            skipped_count INTEGER DEFAULT 0,
+            error_count INTEGER DEFAULT 0,
+            paused INTEGER DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS people (
@@ -52,6 +75,7 @@ def init_db():
         );
     """)
     con.commit()
+    _migrate_db(con)
     con.close()
 
 
@@ -164,3 +188,69 @@ def get_monthly_search_count() -> int:
     count = cur.fetchone()[0]
     con.close()
     return count
+
+
+def get_campaign_by_id(campaign_id: int) -> dict | None:
+    con = _conn()
+    row = con.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    con.close()
+    return dict(row) if row else None
+
+
+def update_campaign_total(campaign_id: int, total: int):
+    con = _conn()
+    con.execute("UPDATE campaigns SET total_found=? WHERE id=?", (total, campaign_id))
+    con.commit()
+    con.close()
+
+
+def increment_campaign_stat(campaign_id: int, status: str):
+    col = {"connected": "sent_count", "skipped": "skipped_count", "error": "error_count"}.get(status)
+    if col:
+        con = _conn()
+        con.execute(f"UPDATE campaigns SET {col}={col}+1 WHERE id=?", (campaign_id,))
+        con.commit()
+        con.close()
+
+
+def set_campaign_paused(campaign_id: int, paused: bool):
+    con = _conn()
+    con.execute("UPDATE campaigns SET paused=? WHERE id=?", (1 if paused else 0, campaign_id))
+    con.commit()
+    con.close()
+
+
+def is_campaign_paused(campaign_id: int) -> bool:
+    con = _conn()
+    row = con.execute("SELECT paused FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    con.close()
+    return bool(row and row["paused"])
+
+
+def request_campaign_stop(campaign_id: int):
+    con = _conn()
+    con.execute("UPDATE campaigns SET stop_requested=1, paused=0 WHERE id=?", (campaign_id,))
+    con.commit()
+    con.close()
+
+
+def is_campaign_stop_requested(campaign_id: int) -> bool:
+    con = _conn()
+    row = con.execute("SELECT stop_requested FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    con.close()
+    return bool(row and row["stop_requested"])
+
+
+def get_daily_stats() -> list[dict]:
+    """Daily connection counts for the last 30 days."""
+    con = _conn()
+    rows = con.execute("""
+        SELECT date(created_at) as day, COUNT(*) as sent
+        FROM people
+        WHERE status = 'connected'
+        GROUP BY date(created_at)
+        ORDER BY day ASC
+        LIMIT 30
+    """).fetchall()
+    con.close()
+    return [dict(r) for r in rows]
